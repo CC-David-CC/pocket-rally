@@ -1,9 +1,10 @@
 export interface Host {
   signal: AbortSignal;
+  session?(): unknown;
   w?: {
     title?: string;
     ownerSub?: string;
-    launchContext?: {version: 1; storage: 'mirror'; path: string; owner: string};
+    launchContext?: import('./view/game-workspace.js').GameLaunch;
     pocketRally?: {dirty: boolean};
   };
   ui: {
@@ -19,13 +20,17 @@ export interface Host {
     }): Promise<boolean>;
   };
   storage: {
+    workspaceOwner?(): string | null;
+    workspaceMirrorContext?(): ReturnType<Host['storage']['mirrorFileContext']>;
     signedInSubject(): string | null;
     mirrorFileContext(): Promise<{
       owner: string;
+      storage?: string;
       valid(): boolean;
       path(value: string): string;
       name(value: string): string;
       files: {
+        temporary?: boolean;
         read(path: string): Promise<{data: Uint8Array; version: string; status?: string}>;
         write(path: string, data: Uint8Array, version: string | null): Promise<{version: string; status?: string}>;
         stat?(path: string): Promise<{version: string; status?: string}>;

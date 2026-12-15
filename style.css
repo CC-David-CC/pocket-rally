@@ -1,60 +1,92 @@
-.pocket-rally-view{display:flex;flex-direction:column;gap:8px;padding:8px;background:#eef2ec;color:#18251d;overflow:auto}.rally-toolbar,.rally-controls,.rally-settings-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.rally-toolbar button,.rally-toolbar select,.rally-controls button,.rally-settings-row select,.rally-save-fields button{min-height:40px}.rally-stage{position:relative;flex:1 1 360px;min-height:260px;background:#203126;border:1px solid #718075}.rally-stage canvas{max-width:100%;max-height:100%;touch-action:none}.rally-side{display:flex;flex-direction:column;gap:8px;min-width:210px}.rally-layout{display:flex;gap:8px;flex-wrap:wrap}.rally-hud{font:14px/1.45 ui-monospace,monospace;white-space:pre-line}.rally-warning{margin:0;padding:8px;border:1px solid #b27a15;background:#fff4cf;color:#593900}.rally-warning[hidden]{display:none}.rally-save-fields{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.rally-save-fields input{min-width:150px;flex:1}.rally-ghost{font-size:12px;color:#52635a}.rally-controls button{flex:1 1 78px;touch-action:none}.rally-settings label{display:inline-flex;align-items:center;gap:6px}.rally-settings input[type=range]{width:130px}.rally-help p{margin:4px 0;max-width:70ch}.rally-stage:focus-visible{outline:3px solid #d6b858}@media(max-width:600px){.pocket-rally-view{padding:5px;gap:5px}.rally-toolbar button,.rally-toolbar select,.rally-controls button,.rally-save-fields button{min-height:44px}.rally-side{min-width:160px}.rally-stage{min-height:240px}}
-
-
-/* Tier 1: Simplified Phone Display (< 768px) */
-@media (max-width: 768px) {
-  .pocket-rally-app {
-    padding: 6px;
-    gap: 6px;
-  }
-  .rally-layout {
-    flex-direction: column;
-  }
-  .rally-stage-wrap {
-    min-height: 280px;
-    flex-basis: auto;
-  }
-  .rally-side {
-    min-width: 100%;
-    width: 100%;
-  }
-  .rally-toolbar button,
-  .rally-toolbar select,
-  .rally-controls button,
-  .rally-save-fields button {
-    min-height: 48px;
-  }
+.pocket-rally-app {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  padding: 8px;
+  width: 100%;
+  min-height: 0;
+  overflow: auto;
+  box-sizing: border-box;
+  background: #eef2ec;
+  color: #18251d;
 }
-
-/* Tier 2: Full 1080p Desktop Display (1024px to 2559px) */
-@media (min-width: 1024px) and (max-width: 2559px) {
-  .rally-stage-wrap {
-    min-height: 520px;
-  }
-  .rally-side {
-    min-width: 300px;
-  }
+.pocket-rally-view {
+  flex: 1 1 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(190px, 1fr) auto auto;
+  min-height: min-content;
+  width: 100%;
+  gap: 8px;
 }
-
-/* Tier 3: Complete 4K UHD Display (>= 2560px) */
-@media (min-width: 2560px) {
-  .pocket-rally-app {
-    padding: 20px;
-    gap: 16px;
-    font-size: 1.25rem;
-  }
-  .rally-stage-wrap {
-    min-height: 840px;
-  }
-  .rally-side {
-    min-width: 440px;
-  }
-  .rally-toolbar button,
-  .rally-toolbar select,
-  .rally-controls button,
-  .rally-save-fields button {
-    min-height: 54px;
-    font-size: 1.2rem;
-    padding: 10px 18px;
-  }
+.rally-header > div:first-child, .rally-toolbar, .rally-controls, .rally-settings-row, .rally-save-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.rally-heading { margin: 0; font-size: 18px; }
+.rally-subtitle { margin: 0; font-size: 13px; }
+.rally-toolbar { margin-top: 5px; }
+.pocket-rally-app :is(button, select, input:not([type=checkbox])) {
+  background: white;
+  color: #18251d;
+  border: 1px solid #617266;
+  min-height: 44px;
+  max-width: 100%;
+}
+.pocket-rally-app button:hover:enabled { background: #fff4cf; }
+.pocket-rally-app button:disabled { color: #52635a; background: #e2e8f0; opacity: 1; }
+.pocket-rally-app :focus-visible { outline: 3px solid #0057b8; outline-offset: -3px; }
+.rally-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 245px;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  gap: 8px;
+}
+.rally-stage {
+  position: relative;
+  container-type: size;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: #203126;
+  border: 1px solid #718075;
+}
+.rally-stage:focus-visible { outline: 3px solid #d6b858; }
+.rally-stage canvas {
+  position: absolute;
+  inset: 0;
+  margin: auto !important;
+  width: min(100%, calc(100cqh * 640 / 420)) !important;
+  height: auto !important;
+  display: block;
+  touch-action: none;
+}
+.rally-side { display: flex; flex-direction: column; gap: 7px; min-width: 0; min-height: 0; overflow: auto; }
+.rally-side > * { flex: none; }
+.rally-side summary { cursor: pointer; padding: 4px 0; }
+.rally-hud { font: 14px/1.45 ui-monospace,monospace; white-space: pre-line; }
+.rally-warning { margin: 0; padding: 8px; border: 1px solid #b27a15; background: #fff4cf; color: #593900; }
+.rally-warning[hidden] { display: none; }
+.rally-save-fields input { min-width: 150px; flex: 1; }
+.rally-ghost, .rally-policy { font-size: 13px; color: #42544b; }
+.rally-controls button { flex: 1 1 84px; touch-action: none; }
+.rally-settings-row label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rally-settings-row input[type=range] { width: 130px; }
+.pocket-rally-view .app-status { color: #18251d; font-size: 13px; }
+@container (max-width: 620px) {
+  .rally-subtitle { display: none; }
+  .rally-layout { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(155px, 3fr) minmax(85px, 2fr); }
+  .pocket-rally-view { grid-template-rows: auto minmax(250px, 1fr) auto auto; }
+  .rally-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rally-side summary { min-height: 44px; }
+}
+@container (min-width: 2200px) {
+  .pocket-rally-view { font-size: 19px; gap: 16px; }
+  .rally-layout { grid-template-columns: minmax(0,1fr) 400px; }
+  .rally-hud, .rally-ghost, .rally-policy, .rally-subtitle { font-size: 18px; }
+  .rally-toolbar :is(button,select), .rally-controls button { min-height: 54px; font-size: 19px; }
 }

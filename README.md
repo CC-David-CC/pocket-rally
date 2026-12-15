@@ -11,7 +11,9 @@ focus loss and disposes idempotently. Desktop supports arrows/WASD plus Space
 for gas and Shift for brake; phone-sized controls provide independent hold
 buttons.
 
-Save and Open use My files through `host.storage.mirrorFileContext()`. The
+Choose **Resume**, then hold **Gas** to drive toward the next checkpoint.
+Guest saves stay in this tab. Download the file from Files to keep a copy.
+Signed-in players use My files through `host.storage.mirrorFileContext()`. The
 versioned checkpoint contains persistent best-lap ghosts and medals, while an
 active race is clearly restored at the start line and paused for explicit
 resume. Files-route launches load directly without opening a second picker.
@@ -22,32 +24,31 @@ pending. The desktop-window focus observer pauses on focus loss, workspace
 switching, minimizing, or rolling up; browser blur and visibility changes also
 pause the race.
 
+## Browser compatibility
+
+The December 15 WebOS guest preview passed on Linux Chromium using an NVIDIA
+RTX PRO 6000 and using SwiftShader software rendering. Both tests included
+keyboard and pointer input, a half-width window, maximizing, a guest save
+and reopening by double-clicking the file in Files.
+
+The driving test crossed a checkpoint, braked and reset to the track.
+Reopening restored Circuit 2 and Quick steering at the starting line.
+These tests used the matching Desktop and WebOS flight-and-rally review
+branches. Signed-in sync, other adapters and physical phones still need
+separate testing on this version.
+
 ## Tests
 
-```sh
-npm ci --prefix apps/games/01-phaser-arcade/pocket-rally --ignore-scripts
-npm run typecheck --prefix apps/games/01-phaser-arcade/pocket-rally
-npm test --prefix apps/games/01-phaser-arcade/pocket-rally
-node tests/pocket-rally-browser.test.mjs
-CODI_PHONE=1 node tests/pocket-rally-browser.test.mjs
-node tests/pocket-rally-account.test.mjs
-node tests/pocket-rally-input-review.test.mjs
-```
-
-The browser fixture was checked at desktop and 412x915 emulated-phone sizes.
-It covers driving input, focus pause/resume, save, malformed-file recovery,
-independent windows, and idempotent disposal. The account test covers server
-sync, Files-route reopening, phone reload, paused restore, and account
-isolation once the parent desktop registers the app. The input review test uses
-an isolated account-backed preview and checks that a held accelerator is released
-when the track loses focus and that emulated phone touch drives the car. It does
-not replace testing simultaneous touches on a physical phone.
+From this repository, run `npm ci --ignore-scripts`, `npm run typecheck` and
+`npm test`. The driving test steers, accelerates and brakes through three laps
+on each circuit with both handling presets. It checks every checkpoint, stays
+on the road and reloads medals and best laps from the saved file.
 
 ## Remaining gates
 
-No authored `rally-dash.riv` is supplied. The speed, lap and medal panel is a
-clearly labeled procedural fallback and does not close the Rive acceptance
-gate. Physical-phone driving, full medal runs and performance/thermal evidence
+No authored `rally-dash.riv` is supplied. The speed, lap and medal panel is rendered with
+standard controls and does not close the Rive acceptance
+gate. Physical-phone driving, full browser medal runs and performance/thermal evidence
 remain unrun.
 
 ## Design requirements

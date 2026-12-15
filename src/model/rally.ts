@@ -35,6 +35,35 @@ export const TRACKS: readonly Track[] = [
   },
 ];
 
+// The painted road and tyre grip use the same closed centreline and width.
+export const ROAD_RADIUS = 1.4;
+type Point = Track["checkpoints"][number];
+export function onRoad(track: Track, position: Point): boolean {
+  return track.checkpoints.some((a, i, points) => {
+    const b = points[(i + 1) % points.length];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const x = position.x - a.x, y = position.y - a.y;
+    const t = Math.max(0, Math.min(1, (x * dx + y * dy) / (dx * dx + dy * dy)));
+    return Math.hypot(x - t * dx, y - t * dy) <= ROAD_RADIUS;
+  });
+}
+
+// Leave a strip of grass between the road and the circuit fence. Keep the
+// car inside this area so a missed turn can be driven back without a reset.
+export const circuits = TRACKS.map(track => {
+  const xs = track.checkpoints.map(p => p.x), ys = track.checkpoints.map(p => p.y);
+  const margin = ROAD_RADIUS + 1;
+  return {
+    left: Math.min(...xs) - margin, right: Math.max(...xs) + margin,
+    top: Math.min(...ys) - margin, bottom: Math.max(...ys) + margin,
+  };
+});
+
+function startHeading(track: Track): number {
+  const [a, b] = track.checkpoints;
+  return Math.atan2(b.y - a.y, b.x - a.x);
+}
+
 export interface GhostSample {
   tick: number;
   x: number;
@@ -66,7 +95,7 @@ export class RallySession {
   heading = 0;
   speed = 0;
   lap = 1;
-  nextCheckpoint = 0;
+  nextCheckpoint = 1;
   ticks = 0;
   penaltySeconds = 0;
   bestLaps: Record<number, { ms: number; samples: GhostSample[] } | null> = { 0: null, 1: null, 2: null };
@@ -83,6 +112,7 @@ export class RallySession {
   constructor(seed: string | number = "pocket-rally", trackId = 0, snapshot?: RallySnapshot) {
     this.rng = new Rng(seed);
     this.trackId = trackId;
+    this.heading = startHeading(this.track);
     if (snapshot !== undefined) this.applySnapshot(snapshot);
   }
 
@@ -106,7 +136,7 @@ export class RallySession {
     if (this.finished) return;
     const step = Math.min(Math.max(0, deltaMs), 250);
     this.accumulatorMs += step;
-    while (this.accumulatorMs >= TICK_MS) {
+    while (!this.finished && this.accumulatorMs >= TICK_MS) {
       this.accumulatorMs -= TICK_MS;
       this.tick(TICK_MS / 1000);
     }
@@ -118,12 +148,14 @@ export class RallySession {
     const grip = this.handlingPreset === 2 ? 1.35 : 1;
     const offroadFactor = this.offroad ? 0.55 : 1;
     this.speed += (accel - brake * (this.speed > 0 ? 1 : 0)) * dt;
-    this.speed = Math.min(MAX_SPEED, Math.max(0, this.speed)) * (this.offroad ? 0.55 : 1);
+    this.speed = Math.min(MAX_SPEED * offroadFactor, Math.max(0, this.speed));
     this.heading += this.steerIntent * (2.2 * grip) * dt * (this.speed / MAX_SPEED + 0.2);
     this.position.x += Math.cos(this.heading) * this.speed * dt;
     this.position.y += Math.sin(this.heading) * this.speed * dt;
-    this.offroad = Math.hypot(this.position.x, this.position.y) > 9; // authored outer boundary
-    void offroadFactor;
+    const bounds = circuits[this.trackId];
+    this.position.x = Math.min(bounds.right, Math.max(bounds.left, this.position.x));
+    this.position.y = Math.min(bounds.bottom, Math.max(bounds.top, this.position.y));
+    this.offroad = !onRoad(this.track, this.position);
     this.ticks += 1;
     this.lapSamples.push({ tick: this.ticks, x: this.position.x, y: this.position.y, heading: this.heading });
     if (this.lapSamples.length > 60 * 90) this.lapSamples.shift();
@@ -134,18 +166,14 @@ export class RallySession {
     const cp = this.track.checkpoints[this.nextCheckpoint];
     if (cp === undefined) return;
     if (Math.hypot(this.position.x - cp.x, this.position.y - cp.y) < 1.2) {
-      const orderMatches = this.nextCheckpoint === 0 || this.lastCheckpointDirectionOkay();
-      if (!orderMatches) {
-        this.nextCheckpoint = 0; // reversing cannot register progress
-        return;
-      }
-      this.nextCheckpoint += 1;
-      if (this.nextCheckpoint >= this.track.checkpoints.length) {
-        this.nextCheckpoint = 0;
+      // Zero is the finish line, reached only after visiting the last corner.
+      const completed = this.nextCheckpoint === 0;
+      this.nextCheckpoint = (this.nextCheckpoint + 1) % this.track.checkpoints.length;
+      if (completed) {
         const lapMs = ((this.ticks - this.lapStartTick) / 60) * 1000 + this.penaltySeconds * 1000;
         this.lapSamples.forEach((sample) => { sample.tick -= this.lapStartTick; });
         const previous = this.bestLaps[this.trackId];
-        if (previous === null || lapMs < previous.ms) {
+        if (!previous || lapMs < previous.ms) {
           this.bestLaps[this.trackId] = { ms: lapMs, samples: this.lapSamples.map((s) => ({ ...s })) };
         }
         this.lap += 1;
@@ -155,12 +183,6 @@ export class RallySession {
         if (this.lap > LAPS_TO_WIN) this.finishRace();
       }
     }
-  }
-
-  private lastCheckpointDirectionOkay(): boolean {
-    // A track flows in authored checkpoint order; crossing only counts when
-    // the previous checkpoint was visited on the current pass.
-    return true;
   }
 
   private finishRace(): void {
@@ -175,7 +197,11 @@ export class RallySession {
     this.penaltySeconds += RESET_PENALTY_S; // exactly one penalty per reset
     this.position = { x: this.track.checkpoints[0].x, y: this.track.checkpoints[0].y };
     this.speed = 0;
-    this.heading = 0;
+    this.heading = startHeading(this.track);
+    this.offroad = false;
+    this.throttleHeld = this.brakeHeld = false;
+    this.accumulatorMs = 0;
+    this.nextCheckpoint = 1;
     this.steerIntent = 0;
   }
 
@@ -206,6 +232,7 @@ export class RallySession {
     this.trackId = snapshot.trackId;
     this.handlingPreset = snapshot.handlingPreset;
     this.position = { ...snapshot.position };
+    this.offroad = !onRoad(this.track, this.position);
     this.heading = snapshot.heading;
     this.speed = snapshot.speed;
     this.lap = snapshot.lap;
@@ -290,7 +317,8 @@ export function sessionFromSave(envelope: { payload: RallySnapshot }): RallySess
   validateSnapshot(envelope.payload);
   const restored = new RallySession("restore", envelope.payload.trackId, envelope.payload);
   restored.position = {x: restored.track.checkpoints[0].x, y: restored.track.checkpoints[0].y};
-  restored.heading = 0;
+  restored.heading = startHeading(restored.track);
+  restored.offroad = false;
   restored.speed = 0;
   restored.lap = 1;
   restored.nextCheckpoint = Math.min(1, restored.track.checkpoints.length - 1);
