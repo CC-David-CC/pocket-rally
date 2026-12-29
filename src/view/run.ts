@@ -103,7 +103,9 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
     resetButton.disabled=session.finished;
     runButton.textContent=session.finished?'New race':paused?'Resume':'Pause';runButton.setAttribute('aria-label',runButton.textContent);
     hud.textContent=`Lap ${Math.min(session.lap,LAPS_TO_WIN)}/${LAPS_TO_WIN} · checkpoint ${session.nextCheckpoint+1}/${session.track.checkpoints.length}\nSpeed ${session.speed.toFixed(1)} · Penalty ${session.penaltySeconds.toFixed(1)}s · ${session.offroad?'Offroad':'On track'}${directionOk?'':' · WRONG WAY'}${session.finished?' · FINISHED':''}`;
-    ghostPreview.textContent=best?`Ghost: ${(best.ms/1000).toFixed(2)}s · ${best.samples.length} samples`:'Ghost: no completed lap';
+    const elapsed = session.currentLapTick() / 60 + session.penaltySeconds;
+    const clock = session.finished ? 'Race complete' : `Lap time ${elapsed.toFixed(2)}s`;
+    ghostPreview.textContent = clock + (best ? ` · Best ${(best.ms / 1000).toFixed(2)}s` : ' · Set your first time');
   }
   function toggleRun():void{
     if(busy||!valid())return;
