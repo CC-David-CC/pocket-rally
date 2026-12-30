@@ -80,8 +80,8 @@ export function mount(host: Host): MountResult {
       if (disposed) return;
       disposed = true;
       host.signal?.removeEventListener('abort', abort);
-      controller.abort('View removed');
       view?.dispose();
+      controller.abort('View removed');
       view = null;
     },
   };

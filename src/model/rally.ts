@@ -1,3 +1,4 @@
+import {validBook,type Book} from './driver.ts';
 import { Rng } from "./rng.ts";
 
 export const TICK_MS = 1000 / 60;
@@ -85,6 +86,7 @@ export interface RallySnapshot {
   medals: string[];
   rngState: number;
   finished: boolean;
+  driver?: Book;
 }
 
 export class RallySession {
@@ -101,6 +103,7 @@ export class RallySession {
   bestLaps: Record<number, { ms: number; samples: GhostSample[] } | null> = { 0: null, 1: null, 2: null };
   medals: string[] = [];
   finished = false;
+  driver?: Book;
   throttleHeld = false;
   brakeHeld = false;
   steerIntent = 0;
@@ -225,6 +228,7 @@ export class RallySession {
       medals: [...this.medals],
       rngState: this.rng.getState(),
       finished: this.finished,
+      ...(this.driver ? {driver:structuredClone(this.driver)} : {}),
     };
   }
 
@@ -248,6 +252,7 @@ export class RallySession {
     this.medals = [...snapshot.medals];
     this.rng.setState(snapshot.rngState);
     this.finished = snapshot.finished;
+    this.driver = snapshot.driver ? structuredClone(snapshot.driver) : undefined;
   }
 
   currentLapTick(): number {
@@ -266,18 +271,25 @@ export class SaveError extends Error {
 }
 
 export function encodeSave(session: RallySession): string {
+  const payload=session.snapshot();
+  // Keep legacy long-lap telemetry inside the desktop launcher's 1 MiB limit.
+  // Ticks are absolute, so reduced ghost density retains real race timing.
+  for(const best of Object.values(payload.bestLaps))if(best && best.samples.length>1600){
+    const stride=Math.ceil(best.samples.length/1600);
+    best.samples=best.samples.filter((_,i,a)=>i%stride===0||i===a.length-1);
+  }
   return JSON.stringify({
     format: SAVE_FORMAT, schemaVersion: 1, appId: SAVE_APP_ID, kind: "checkpoint",
-    gameBuild: "unbound", contentVersion: "1", payload: session.snapshot(),
+    gameBuild: "unbound", contentVersion: "1", payload,
   });
 }
 
 export function decodeSave(text: string, maxBytes = 8 * 1024 * 1024): { payload: RallySnapshot } {
-  if (text.length > maxBytes) throw new SaveError("document exceeds the size limit");
+  if (typeof text!=='string'||text.length>maxBytes||new TextEncoder().encode(text).length>maxBytes) throw new SaveError("document exceeds the size limit");
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { throw new SaveError("document is not valid JSON"); }
   const envelope = parsed as Record<string, unknown>;
-  if (envelope.format !== SAVE_FORMAT || envelope.schemaVersion !== 1 || envelope.appId !== SAVE_APP_ID ||
+  if (!envelope || envelope.format !== SAVE_FORMAT || envelope.schemaVersion !== 1 || envelope.appId !== SAVE_APP_ID ||
       envelope.kind !== "checkpoint" || typeof envelope.payload !== "object") throw new SaveError("wrong envelope");
   const payload = envelope.payload as RallySnapshot;
   validateSnapshot(payload);
@@ -288,7 +300,8 @@ export function validateSnapshot(payload: RallySnapshot): void {
   const integer = (value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number =>
     Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max;
   const finite = (value: unknown): value is number => Number.isFinite(value);
-  if (!payload || !integer(payload.trackId, 0, TRACKS.length - 1) ||
+  if (!payload || (payload.driver !== undefined && (!validBook(payload.driver)||
+      (payload.driver.next.mode==='classic' && payload.driver.next.stage!==payload.trackId))) || !integer(payload.trackId, 0, TRACKS.length - 1) ||
       ![1, 2].includes(payload.handlingPreset) || !payload.position ||
       !finite(payload.position.x) || !finite(payload.position.y) ||
       !finite(payload.heading) || !finite(payload.speed) || payload.speed < 0 || payload.speed > MAX_SPEED ||
@@ -304,9 +317,9 @@ export function validateSnapshot(payload: RallySnapshot): void {
   for (const id of Object.keys(payload.bestLaps)) {
     const index = Number(id);
     const lap = payload.bestLaps[index];
-    if (!integer(index, 0, TRACKS.length - 1) || (lap !== null && (
-      !finite(lap.ms) || lap.ms <= 0 || !Array.isArray(lap.samples) || lap.samples.length > 60 * 90 ||
-      lap.samples.some(sample => !integer(sample.tick, 0) || !finite(sample.x) ||
+    if (String(index)!==id || !integer(index, 0, TRACKS.length - 1) || (lap !== null && (
+      !lap || !finite(lap.ms) || lap.ms <= 0 || !Array.isArray(lap.samples) || lap.samples.length > 60 * 90 ||
+      lap.samples.some(sample => !sample || !integer(sample.tick, 0) || !finite(sample.x) ||
         !finite(sample.y) || !finite(sample.heading))))) {
       throw new SaveError("invalid ghost data");
     }

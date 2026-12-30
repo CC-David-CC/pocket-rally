@@ -1,126 +1,253 @@
-import * as Phaser from 'phaser';
-import {SynthAudio} from '../audio/synth.js';
-import {ROAD_RADIUS,LAPS_TO_WIN,RallySession,TRACKS,decodeSave,encodeSave,sessionFromSave} from '../model/rally.js';
-import type {Host} from '../mount.js';
+import {bindGameWorkspace,type GameLaunch} from './game-workspace.ts';
+import {el,button,tool,check,pane,journal,bindWindow,soundPanel,syncSound,slider,setText} from '../../cabinet.mjs';
+import {RallyAudio} from '../audio/synth.ts';
+import {RallySession,decodeSave,encodeSave,sessionFromSave} from '../model/rally.ts';
+import {STAGES,LEVELS,DRIVERS,CARS,formatTime} from '../model/stages.ts';
+import {newBook,page,achievements,type Entry,type Mode,nextRound} from '../model/driver.ts';
+import {Race,neutral} from '../model/race.ts';
+import {Landscape} from './road.ts';
+import {classic,instruments,delta} from './instruments.ts';
+import {sizeFor,showroom,selectStages,circuits,records,resumeTour,stack,row,help,para,lead,label,medal,nameOf,modeLabel,standings} from './garage.ts';
+import type {Host} from '../mount.ts';
 
-import {bindGameWorkspace, type GameLaunch} from './game-workspace.js';
-import {trackFrame, VIEW_WIDTH, VIEW_HEIGHT} from './track.js';
+export interface ViewHandle{element:HTMLElement;dispose():void}
+type Context=Awaited<ReturnType<Host['storage']['mirrorFileContext']>>;
+type Control='left'|'right'|'gas'|'brake'|'drift'|'turbo';
+const commands:Record<string,Control>={
+  ArrowLeft:'left',KeyA:'left',ArrowRight:'right',KeyD:'right',
+  ArrowUp:'gas',KeyW:'gas',ArrowDown:'brake',KeyS:'brake',
+  Space:'drift',ShiftLeft:'turbo',ShiftRight:'turbo',KeyX:'turbo'
+};
+const ordinal=(i:number)=>i+(['th','st','nd','rd','th','th','th'][i]||'th');
 
-const frames = TRACKS.map(trackFrame);
-
-export interface ViewHandle {
-  element: HTMLElement;
-  dispose(): void;
-}
-
-type Context = Awaited<ReturnType<Host['storage']['mirrorFileContext']>>;
-
-export async function startView(host: Host, signal: AbortSignal): Promise<ViewHandle> {
-  const {make,textButton,appInput}=host.ui;
+export async function startView(host:Host,signal:AbortSignal):Promise<ViewHandle>{
   const gameFiles=bindGameWorkspace(host,signal);
   if(!gameFiles.valid())throw Error('The workspace changed. Reopen this game.');
-  const owner=gameFiles.owner;
   const windowState=host.w?.pocketRally??{dirty:false};
-  if(host.w){host.w.pocketRally=windowState;host.w.ownerSub=owner;}
-  let session=new RallySession(`rally-${crypto.randomUUID()}`,0);
-  let paused=true,disposed=false,busy=false,revision=0,frame=0,graphics:Phaser.GameObjects.Graphics|null=null,game:Phaser.Game|null=null;
+  if(host.w){host.w.pocketRally=windowState;host.w.ownerSub=gameFiles.owner}
+  const store=journal(host,'pocket-rally'),audio=new RallyAudio(store);
+  const opts=store.read('driving')||{};
+  const prefs={
+    auto:opts.auto!==false,high:opts.high===true,telemetry:opts.telemetry===true,
+    ghost:Number.isFinite(opts.ghost)?Math.max(0,Math.min(1,opts.ghost)):.43,
+  };
+  const persistOptions=()=>store.write('driving',prefs);
+  let session=new RallySession();
+  const recovered=store.read('driver');
+  if(recovered&&!gameFiles.launch)try{session=sessionFromSave(decodeSave(recovered))}catch{/* A damaged local copy cannot block the title screen. */}
+  session.driver??=newBook();
+  const book=()=>session.driver!;
+  let known=session,paused=true,active=false,disposed=false,busy=false,revision=0,frame=0;
   let savedPath:string|null=null,savedVersion:string|null=null,unwatch=()=>{},watchSerial=0,watchCheck=0;
-  let observedWindow:HTMLElement|null=null,windowObserver:MutationObserver|null=null;
-  const audio=new SynthAudio();
-
-  const element=make('section','pocket-rally-view'),header=make('header','rally-header');
-  const title=make('div'),heading=make('h2','rally-heading','Pocket Rally'),subtitle=make('p','rally-subtitle','Three circuits. Three laps. One clean racing line.');
-  title.append(heading,subtitle);
-  const toolbar=make('div','rally-toolbar');
-  const trackSelect=document.createElement('select'),handlingSelect=document.createElement('select');
-  trackSelect.setAttribute('aria-label','Track');
-  TRACKS.forEach((track,index)=>trackSelect.append(new Option(`Circuit ${index+1}`,String(index))));
-  handlingSelect.setAttribute('aria-label','Handling');
-  handlingSelect.append(new Option('Balanced','1'),new Option('Quick steering','2'));
-  const runButton=textButton('Start race',()=>toggleRun()),resetButton=textButton('Reset to track',()=>resetCar()),openButton=textButton(gameFiles.openLabel,()=>void open()),saveButton=textButton(gameFiles.saveLabel,()=>void save());
-  toolbar.append(trackSelect,handlingSelect,runButton,resetButton,openButton,saveButton);
-  header.append(title,toolbar);
-
-  const layout=make('div','rally-layout'),stage=make('div','rally-stage'),side=make('aside','rally-side');
-  stage.tabIndex=0;stage.setAttribute('role','application');stage.setAttribute('aria-label','Pocket Rally track. Arrow keys or WASD steer and accelerate, Space accelerates, Shift brakes, Escape pauses.');
-  const hud=make('div','rally-hud'),ghostPreview=make('div','rally-ghost','Ghost: no completed lap'),warning=make('div','rally-warning'),status=make('div','app-status');
-  warning.hidden=true;warning.setAttribute('role','status');status.setAttribute('role','status');
-  const controls=make('div','rally-controls');
-  type Control='left'|'right'|'gas'|'brake';
-  const keys=new Set<string>();
-  const pointers:Record<Control,Set<number>>={left:new Set(),right:new Set(),gas:new Set(),brake:new Set()};
-  const pulses=new Set<Control>(),pulseTimers=new Map<Control,ReturnType<typeof setTimeout>>();
-  const syncInputs=():void=>{
-    const active=(control:Control,...keyboard:string[])=>pointers[control].size>0||pulses.has(control)||keyboard.some(key=>keys.has(key));
-    session.setSteer(Number(active('right','arrowright','d'))-Number(active('left','arrowleft','a')));
-    session.setThrottle(active('gas','arrowup','w',' '));session.setBrake(active('brake','arrowdown','s','shift'));
-  };
-  const clearInputs=():void=>{
-    keys.clear();Object.values(pointers).forEach(ids=>ids.clear());pulses.clear();
-    pulseTimers.forEach(timer=>clearTimeout(timer));pulseTimers.clear();syncInputs();
-  };
-  const holdButton=(label:string,control:Control):HTMLButtonElement=>{
-    const button=textButton(label,()=>{});button.setAttribute('aria-label',label);
-    button.addEventListener('pointerdown',event=>{if(event.button!==0||paused||busy||!valid())return;event.preventDefault();button.setPointerCapture(event.pointerId);pointers[control].add(event.pointerId);syncInputs()});
-    const release=(event:PointerEvent)=>{pointers[control].delete(event.pointerId);syncInputs()};
-    button.addEventListener('pointerup',release);button.addEventListener('pointercancel',release);button.addEventListener('lostpointercapture',release);
-    button.addEventListener('click',event=>{if(event.detail!==0||paused||busy||!valid())return;clearTimeout(pulseTimers.get(control));pulses.add(control);syncInputs();pulseTimers.set(control,setTimeout(()=>{pulses.delete(control);pulseTimers.delete(control);syncInputs()},120))});
-    controls.append(button);return button;
-  };
-  holdButton('◀ Steer left','left');
-  holdButton('Steer right ▶','right');
-  holdButton('Gas','gas');
-  holdButton('Brake','brake');
-
-  const settings=document.createElement('details'),settingsSummary=make('summary','','Settings'),settingsRow=make('div','rally-settings-row');
-  const soundLabel=make('label','','Sound '),sound=document.createElement('input'),volumeLabel=make('label','','Volume '),volume=document.createElement('input'),ghostLabel=make('label','','Ghost opacity '),ghostOpacity=document.createElement('input'),contrastLabel=make('label','','Contrast '),contrast=document.createElement('select'),motionLabel=make('label','','Motion '),motion=document.createElement('select');
-  sound.type='checkbox';sound.setAttribute('aria-label','Sound effects');volume.type='range';volume.min='0';volume.max='100';volume.value='30';volume.disabled=true;volume.setAttribute('aria-label','Sound volume');
-  ghostOpacity.type='range';ghostOpacity.min='10';ghostOpacity.max='80';ghostOpacity.value='35';ghostOpacity.setAttribute('aria-label','Ghost opacity');
-  contrast.setAttribute('aria-label','Track contrast');contrast.append(new Option('Standard','standard'),new Option('High contrast','high'));
-  motion.setAttribute('aria-label','Motion preference');motion.append(new Option('Full','full'),new Option('Reduced','reduce'));
-  soundLabel.prepend(sound);volumeLabel.append(volume);ghostLabel.append(ghostOpacity);contrastLabel.append(contrast);motionLabel.append(motion);
-  settingsRow.append(soundLabel,volumeLabel,ghostLabel,contrastLabel,motionLabel);settings.append(settingsSummary,settingsRow);
-
-  const help=document.createElement('details');help.append(make('summary','','How to play'),make('p','','Cross every checkpoint in order for three laps. Follow the yellow marker. Use ↑ or W for gas, ← or → to steer and ↓ to brake. Grass slows the car. Reset returns to the start and adds a three-second penalty. A finished lap records the ghost shown on later attempts.'));
-  const saveDetails=document.createElement('details'),saveSummary=make('summary','','Save location'),saveFields=make('div','rally-save-fields');
-  saveDetails.className='rally-save';
-  const path=appInput('Rally save path',host.w?.launchContext?.path||'/Pocket Rally.game.json');
-  const folder=textButton('Choose folder',()=>void chooseFolder());
-  saveFields.append(path,folder);saveDetails.append(saveSummary,saveFields);
-  if(gameFiles.temporary)saveDetails.append(make('p','',gameFiles.guestHint));
-  const policy=make('div','rally-policy','Saves keep the circuit, handling, best laps and medals. Open restarts at the line.');
-  side.append(hud,ghostPreview,settings,help,saveDetails,policy,warning);
-  layout.append(stage,side);element.append(header,layout,controls,status);
-
+  let race:Race|null=null,entry={...book().next},last=0,garageFrame=0;
+  let garage:((t:number)=>void)|null=null,redraw=true,note='',until=0,noticeTimer=0;
+  let finished:(()=>void)|null=null;
   const valid=()=>!disposed&&!signal.aborted&&element.isConnected&&gameFiles.valid();
-  const announce=(message:string)=>{if(valid())status.textContent=message};
+  const element=el('section','ks-cd pr-shell'),home=el('div','cd-home pr-home'),view=el('div','pr-view');
+  const stage=el('canvas','pr-road');
+  stage.tabIndex=0;
+  stage.setAttribute('role','application');
+  stage.setAttribute('aria-label','Pocket Rally. Steer with the arrows. Brake with Down, slide with Space, turbo with Shift. Escape pauses.');
+  const scenery=new Landscape();
+  const readout=el('div','pr-reader'),notice=el('div','cd-toast');
+  readout.setAttribute('aria-live','polite');notice.hidden=true;notice.setAttribute('role','status');
+  const tools=el('div','pr-tools'),sound=tool('sound','Mute',()=>audio.toggle());
+  const homeSound=tool('sound','Mute',()=>audio.toggle());
+  const pauseButton=tool('pause','Pause',()=>pause());
+  tools.append(sound,pauseButton);
+  const keys=new Set<string>(),touches=new Map<number,Control>(),pulses=new Map<Control,number>();
+  const panel=el('div','pr-pedals');
+  const buttons=new Map<Control,HTMLButtonElement>();
+  const input=neutral();
+  const activeControl=(v:Control)=>[...touches.values()].includes(v)||pulses.has(v)||[...keys].some(k=>commands[k]===v);
+  function syncInputs(){
+    input.turn=Number(activeControl('right'))-Number(activeControl('left'));
+    input.gas=activeControl('gas')||(race?prefs.auto:activeControl('drift'));
+    input.brake=activeControl('brake')||(!race&&activeControl('turbo'));
+    input.drift=activeControl('drift');input.turbo=activeControl('turbo');
+    session.setThrottle(!paused&&input.gas&&!input.brake);
+    session.setSteer(paused?0:input.turn);
+    session.setBrake(!paused&&input.brake);
+    for(const [kind,b] of buttons)b.classList.toggle('pr-held',!paused&&activeControl(kind));
+  }
+  function clearInputs(){
+    keys.clear();touches.clear();
+    pulses.forEach(t=>clearTimeout(t));pulses.clear();syncInputs();
+  }
+  function hold(title:string,caption:string,key:string,kind:Control){
+    const b=button('',()=>{},'pr-pedal cd-quiet pr-'+kind);
+    b.setAttribute('aria-label',title);
+    b.append(el('span','',caption),el('kbd','',key));buttons.set(kind,b);
+    b.onpointerdown=e=>{
+      if(e.button!==0||busy||paused||!valid())return;
+      e.preventDefault();stage.focus({preventScroll:true});
+      b.setPointerCapture(e.pointerId);touches.set(e.pointerId,kind);syncInputs();
+    };
+    const release=(e:PointerEvent)=>{touches.delete(e.pointerId);syncInputs()};
+    b.onpointerup=release;b.onpointercancel=release;b.onlostpointercapture=release;
+    b.onclick=e=>{
+      if(e.detail||paused||busy||!valid())return;
+      clearTimeout(pulses.get(kind));
+      pulses.set(kind,window.setTimeout(()=>{pulses.delete(kind);syncInputs()},180));syncInputs();
+    };
+    panel.append(b);
+  }
+  hold('Steer left','◀','A','left');hold('Steer right','▶','D','right');
+  hold('Brake','Brake','S','brake');hold('Handbrake','Slide','Space','drift');
+  hold('Turbo','Turbo','Shift','turbo');hold('Gas','Gas','W','gas');
+  const title=el('h1','pr-logo');title.append(el('span','','Pocket'),el('strong','','Rally'));
+  const menu=el('div','cd-home-menu'),homeTools=el('div','cd-home-tools');
+  const cup=lead('Championship',()=>openCup());
+  menu.append(cup,button('Quick race',()=>choose('sprint')),button('Time attack',()=>choose('ghost')),
+    button('Classic circuits',()=>void chooseTrack()),button('Driver log',()=>driverLog()));
+  homeTools.append(homeSound,tool('files','Save and open',()=>files(ui.hide)),tool('settings','Settings',()=>settings(ui.hide)),tool('help','Driving guide',()=>guide(ui.hide)));
+  home.append(title,menu,homeTools);
+  const screen=el('div','pr-screen');
+  screen.append(stage,tools);view.append(screen,panel,readout);view.hidden=true;
+  element.append(home,view,notice);
+  const ui=pane(element);
+  audio.onchange=()=>{
+    syncSound(element,audio,sound);syncSound(element,audio,homeSound);redraw=true;
+  };
+  audio.onchange();
+  const warning=el('p','pr-warning'),status=el('div','pr-status');warning.hidden=true;
+  status.setAttribute('role','status');
+  const path=host.ui.appInput('Rally save path',host.w?.launchContext?.path||'/Pocket Rally.game.json');
+  const openButton=button(gameFiles.openLabel,()=>void open()),saveButton=lead(gameFiles.saveLabel,()=>void save());
+  function announce(message:string){
+    if(!valid())return;
+    status.textContent=message;
+    if(status.isConnected)return;
+    notice.textContent=message;notice.hidden=false;
+    clearTimeout(noticeTimer);
+    noticeTimer=window.setTimeout(()=>notice.hidden=true,3200);
+  }
   const mark=()=>{windowState.dirty=true;revision++};
   const clearDirty=()=>{windowState.dirty=false};
-  function refresh():void{
-    const next=session.track.checkpoints[session.nextCheckpoint];
-    const directionOk=session.speed<.4||Math.cos(session.heading)*(next.x-session.position.x)+Math.sin(session.heading)*(next.y-session.position.y)>=-.15;
-    const best=session.bestLaps[session.trackId];
-    resetButton.disabled=session.finished;
-    runButton.textContent=session.finished?'New race':paused?'Resume':'Pause';runButton.setAttribute('aria-label',runButton.textContent);
-    hud.textContent=`Lap ${Math.min(session.lap,LAPS_TO_WIN)}/${LAPS_TO_WIN} · checkpoint ${session.nextCheckpoint+1}/${session.track.checkpoints.length}\nSpeed ${session.speed.toFixed(1)} · Penalty ${session.penaltySeconds.toFixed(1)}s · ${session.offroad?'Offroad':'On track'}${directionOk?'':' · WRONG WAY'}${session.finished?' · FINISHED':''}`;
-    const elapsed = session.currentLapTick() / 60 + session.penaltySeconds;
-    const clock = session.finished ? 'Race complete' : `Lap time ${elapsed.toFixed(2)}s`;
-    ghostPreview.textContent = clock + (best ? ` · Best ${(best.ms / 1000).toFixed(2)}s` : ' · Set your first time');
+  const remember=()=>{if(gameFiles.valid())store.write('driver',encodeSave(session))};
+  function files(back:()=>void){
+    if(busy)return;
+    const c=stack(),actions=row();
+    status.textContent='';
+    c.append(para('Keep your championship, medals, car and ghosts. Opening a save puts you back on the starting grid.'));
+    if(gameFiles.temporary)c.append(help(gameFiles.guestHint));
+    c.append(help('Automatic driver log · '+store.location),path,button('Choose folder',()=>void chooseFolder()));
+    actions.append(openButton,saveButton);
+    c.append(actions,warning,status);
+    ui.show('Save and open',c,()=>{if(!busy)back()});
   }
-  function toggleRun():void{
-    if(busy||!valid())return;
-    if(session.finished){restartSession();return}
-    paused=!paused;audio.setMuted(!sound.checked);if(!paused&&sound.checked)audio.unlock();
-    if(!paused){audio.resume()}else{clearInputs();audio.suspend()}
-    announce(paused?'Race paused.':'Race running.');refresh();stage.focus({preventScroll:true});
+  function guide(back:()=>void){
+    const c=stack();
+    for(const [header,txt] of [
+      ['On the grid','Use ← → or A D to steer. Auto gas starts you at the green light. Hold ↓ or S to brake. With auto gas off, hold ↑ or W to accelerate.'],
+      ['Corner calls','The arrow shows the next bend and metres to turn-in. Green is gentle. Lift for yellow and brake early for red. Grass slows you down.'],
+      ['Slide and boost','Hold Space or Slide while turning to kick the tail out. Steer through pairs of gold flags to chain gates. Both fill turbo. Hold Shift, X or Turbo on straights.'],
+      ['Take the cup','Six stages. Most points wins, then wins, podiums and final-stage finish break ties. Your next grid saves automatically between stages.'],
+      ['Time attack','Follow the translucent car from your fastest run. Negative splits mean you’re ahead. Press Z to rewind up to four seconds for practice. Restart for a scored run.'],
+      ['Classic circuits','Collect the gold checkpoints in order. Gas is manual. Space also gives gas here. Shift also brakes. Reset costs three seconds.'],
+      ['Controls','Escape or P pauses. M toggles all sound. C changes chase cameras. Steering, brake and turbo also work together on touchscreens.']
+    ])c.append(el('h3','',header),para(txt));
+    ui.show('Driving guide',c,back);
   }
-  function restartSession():void{
-    clearInputs();const previousBest=structuredClone(session.bestLaps),previousMedals=[...session.medals];
-    session=new RallySession(`rally-${crypto.randomUUID()}`,Number(trackSelect.value));session.handlingPreset=handlingSelect.value==='2'?2:1;
-    session.bestLaps=previousBest;session.medals=previousMedals;
-    paused=true;mark();clearWatch();savedPath=null;savedVersion=null;
-    if(host.w){delete host.w.launchContext;host.w.title='Pocket Rally'}
-    path.value='/Pocket Rally.game.json';audio.suspend();announce('Fresh race ready. Press Resume.');refresh();
+  function settings(back:()=>void){
+    const c=stack(),opts=soundPanel(audio);
+    function toggle(k:'auto'|'high'|'telemetry'){
+      return (v:boolean)=>{prefs[k]=v;persistOptions();redraw=true;refresh()};
+    }
+    opts.append(check('Auto gas on stages',prefs.auto,toggle('auto')),check('High chase camera',prefs.high,toggle('high')),
+      check('Desktop telemetry',prefs.telemetry,toggle('telemetry')),slider('Ghost opacity',prefs.ghost,(v:number)=>{prefs.ghost=v;persistOptions();redraw=true}));
+    c.append(opts,help('M toggles sound. C changes camera. Settings stay in '+store.location.toLowerCase()+'.'));
+    ui.show('Settings',c,back);
+  }
+  function driverLog(){
+    records(ui,book(),e=>garageFor(e,driverLog));
+  }
+  function showHome(){
+    if(busy)return;
+    paused=true;active=false;clearInputs();audio.silence();race=null;finished=null;garage=null;
+    ui.hide();home.hidden=false;view.hidden=true;audio.play('pitlane');
+    setText(cup,book().cup?'Continue cup':'Championship');
+  }
+  function choose(mode:Mode,mirror=false){
+    garage=null;
+    const b=book();
+    selectStages(ui,b,mode,(stage,m)=>garageFor({...b.next,stage,mirror:m,mode},()=>choose(mode,m)),mirror);
+  }
+  function openCup(){
+    const pending=book().cup;
+    if(pending){
+      resumeTour(ui,pending,e=>begin(e),()=>{
+        const c=stack();c.append(para('Starting a new championship replaces this cup’s standings. Your times and medals stay in the driver log.'),
+          button('Keep racing',openCup),lead('Choose a new car',()=>freshCup(openCup)));
+        ui.show('New championship',c,openCup);
+      });
+    }else freshCup(ui.hide);
+  }
+  function freshCup(back:()=>void){
+    garageFor({...book().next,mode:'tour',stage:0,mirror:false},back,true);
+  }
+  function garageFor(e:Entry,back:()=>void,newCup=false){
+    garage=showroom(ui,book(),e,draft=>{
+      if(newCup)book().cup={places:[],car:draft.car,level:draft.level,paint:draft.paint};
+      begin(draft);
+    },()=>{garage=null;back()},()=>audio.options.reduced,prefs.auto,on=>{prefs.auto=on;persistOptions()});
+  }
+  function startLine(){
+    const b=book();
+    race=entry.mode==='classic'?null:new Race(entry,b.records[page(entry)]);
+    paused=true;active=true;finished=null;note='';until=0;garage=null;
+    home.hidden=true;view.hidden=false;
+    readout.textContent=modeLabel[entry.mode]+', '+nameOf(entry);
+    clearInputs();redraw=true;refresh();
+  }
+  function begin(e:Entry,handling:1|2=session.handlingPreset){
+    if(!valid()||busy)return;
+    entry={...e};
+    const b=book();
+    b.next={...entry};
+    if(entry.mode==='classic'){
+      const prior=session;
+      session=new RallySession('classic',entry.stage);
+      session.bestLaps=prior.bestLaps;session.medals=prior.medals;session.handlingPreset=handling;
+      session.driver=b;known=session;
+    }
+    startLine();mark();remember();resume();
+  }
+  function resume(){
+    if(!valid()||busy||!active||finished)return;
+    ui.hide();paused=false;clearInputs();audio.unlock();
+    audio.play(race?.course.sky==='ice'||(race&&entry.stage>=3)?'afterburn':'switchbacks');
+    last=performance.now();
+    stage.focus({preventScroll:true});
+  }
+  function pause(){
+    if(!active||busy)return;
+    if(finished){finished();return}
+    paused=true;clearInputs();audio.silence();
+    const c=stack(),links=row();
+    c.append(label(modeLabel[entry.mode]+'   /   '+nameOf(entry)),lead('Resume',resume));
+    if(race?.entry.mode==='ghost'&&race.memory.length)c.append(button('Rewind 4s · practice',()=>{race?.rewind();resume()}));
+    if(!race)c.append(button('Reset car  +3 s',()=>void resetCar().then(()=>{if(valid())pause()})));
+    c.append(button('Restart stage',()=>begin(entry)));
+    links.append(button('Settings',()=>settings(pause)),button('Driving guide',()=>guide(pause)));
+    c.append(links,button('Save and open',()=>files(pause)),button('Title screen',showHome));
+    if(status.textContent&&status.textContent.includes('loaded')){c.append(help(status.textContent));status.textContent=''}
+    ui.show('Paused',c,resume);
+  }
+  function refresh(){
+    if(known!==session){
+      known=session;
+      if(!session.driver){
+        session.driver=newBook();
+        session.driver.next={...session.driver.next,mode:'classic',stage:session.trackId};
+      }
+      entry={...book().next};
+      startLine();remember();
+      queueMicrotask(()=>{if(valid())pause()});
+    }
+    buttons.get('turbo')!.hidden=buttons.get('drift')!.hidden=!race;
+    buttons.get('gas')!.hidden=!!race&&prefs.auto;
+    redraw=true;
   }
   async function confirmRace(message:string,title:string,label:string):Promise<boolean>{
     paused=true;clearInputs();audio.suspend();refresh();
@@ -141,15 +268,8 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
     clearInputs();session.resetCar();paused=true;audio.suspend();mark();announce('Car reset. A three-second penalty was added.');refresh();
   }
   async function chooseTrack():Promise<void>{
-    if(busy||!valid()){trackSelect.value=String(session.trackId);return}
-    const before=revision,requested=trackSelect.value;
-    if(!await confirmRace('Change track and discard the current race?','Change track','Change track')){
-      trackSelect.value=String(session.trackId);return;
-    }
-    if(!valid())return;
-    if(revision!==before){trackSelect.value=String(session.trackId);announce('The race changed while confirming; try again.');return}
-    trackSelect.value=requested;
-    restartSession();
+    circuits(ui,book(),[0,1,2].map(i=>session.bestLaps[i]?formatTime(session.bestLaps[i]!.ms*.06):null),
+      (i,h)=>begin({...book().next,stage:i,mirror:false,mode:'classic'},h),session.handlingPreset);
   }
   function clearWatch():void{watchSerial++;watchCheck++;unwatch();unwatch=()=>{};warning.hidden=true;warning.textContent='';}
   function watch(context:Context,filePath:string,version:string):void{
@@ -208,7 +328,7 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
       if(!valid()||!gameFiles.current(context))return;
       if(!unchanged())throw Error('The race changed while opening; try again.');
       session=restored;paused=true;savedPath=target;savedVersion=file.version;path.value=target;
-      trackSelect.value=String(session.trackId);handlingSelect.value=String(session.handlingPreset);clearDirty();revision++;
+      clearDirty();revision++;
       if(host.w){host.w.launchContext=file.binding;host.w.title=target.split('/').pop()+' — Pocket Rally'}
       watch(context,target,file.version);announce('Rally loaded at the start line and paused.');refresh();stage.focus({preventScroll:true});
     }catch(error){announce('Could not open rally: '+(error instanceof Error?error.message:'unknown error'))}
@@ -220,72 +340,174 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
     try{const directory=await host.storage.pickFolder({signal});if(directory===null||!valid())return;const context=await gameFiles.fileContext();if(!valid()||!gameFiles.current(context))return;path.value=context.path((directory==='/'?'':directory)+'/'+context.name(path.value.split('/').pop()||'Pocket Rally.game.json'))}catch(error){announce('Could not choose folder: '+(error instanceof Error?error.message:'unknown error'))}
     finally{busy=false}
   }
+
   const draw=():void=>{
-    if(!graphics)return;
-    const {x:CENTER_X,y:CENTER_Y,scale:SCALE}=frames[session.trackId];
-    const high=contrast.value==='high';
-    graphics.clear();graphics.fillStyle(high?0x08130d:0x203126,1);graphics.fillRect(0,0,VIEW_WIDTH,VIEW_HEIGHT);
-    const road=high?0x39434a:0x53615e;
-    const points=session.track.checkpoints;
-    points.forEach((a,i)=>{
-      const b=points[(i+1)%points.length], x=CENTER_X+a.x*SCALE, y=CENTER_Y+a.y*SCALE;
-      graphics!.lineStyle(2*ROAD_RADIUS*SCALE,road,1);
-      graphics!.lineBetween(x,y,CENTER_X+b.x*SCALE,CENTER_Y+b.y*SCALE);
-      graphics!.fillStyle(road,1);graphics!.fillCircle(x,y,ROAD_RADIUS*SCALE);
-    });
-    graphics.lineStyle(high?4:3,high?0xffffff:0xc7c2b5,1);graphics.beginPath();
-    session.track.checkpoints.forEach((point,index)=>{const x=CENTER_X+point.x*SCALE,y=CENTER_Y+point.y*SCALE;if(index===0)graphics!.moveTo(x,y);else graphics!.lineTo(x,y)});graphics.closePath();graphics.strokePath();
-    session.track.checkpoints.forEach((point,index)=>{const x=CENTER_X+point.x*SCALE,y=CENTER_Y+point.y*SCALE;graphics!.fillStyle(index===session.nextCheckpoint?0xf1d65f:0x8a978e,1);graphics!.fillCircle(x,y,8)});
-    const ghost=session.bestLaps[session.trackId],tick=session.currentLapTick();
-    if(ghost&&ghost.samples.length){
-      const sample=ghost.samples.reduce((best,item)=>Math.abs(item.tick-tick)<Math.abs(best.tick-tick)?item:best,ghost.samples[0]);
-      graphics.fillStyle(0x7fc5e8,Number(ghostOpacity.value)/100);graphics.fillCircle(CENTER_X+sample.x*SCALE,CENTER_Y+sample.y*SCALE,8);
-    }
-    const x=CENTER_X+session.position.x*SCALE,y=CENTER_Y+session.position.y*SCALE;
-    graphics.fillStyle(high?0x4bedff:0xff765c,1);graphics.fillTriangle(x+Math.cos(session.heading)*12,y+Math.sin(session.heading)*12,x+Math.cos(session.heading+2.5)*10,y+Math.sin(session.heading+2.5)*10,x+Math.cos(session.heading-2.5)*10,y+Math.sin(session.heading-2.5)*10);
+    if(!active||!stage.clientWidth||!stage.clientHeight)return;
+    const {g,w,h}=sizeFor(stage);
+    const {contrast,reduced}=audio.options;
+    if(race){
+      scenery.render(g,w,h,race,reduced,contrast,prefs.ghost,prefs.high);
+      instruments(g,w,h,race,race.tick<until?note:'',prefs.telemetry,contrast);
+    }else classic(g,w,h,session,prefs.ghost,contrast);
+    redraw=false;
   };
-  const keyboard=(event:KeyboardEvent):void=>{
-    if(event.target instanceof HTMLInputElement||event.target instanceof HTMLSelectElement)return;
-    const key=event.key.toLowerCase();if(!['arrowleft','arrowright','arrowup','arrowdown','a','d','w','s',' ','shift','escape'].includes(key))return;
-    event.preventDefault();
-    if(key==='escape'){if(!event.repeat)toggleRun();return}
-    if(paused||busy)return;
-    keys.add(key);syncInputs();if(!session.finished)mark();
-  };
-  const keyup=(event:KeyboardEvent):void=>{keys.delete(event.key.toLowerCase());syncInputs()};
-  const stageBlur=():void=>{keys.clear();syncInputs()};
-  stage.addEventListener('keydown',keyboard);stage.addEventListener('keyup',keyup);stage.addEventListener('blur',stageBlur);
-  trackSelect.addEventListener('change',()=>void chooseTrack());
-  handlingSelect.addEventListener('change',()=>{session.handlingPreset=handlingSelect.value==='2'?2:1;mark();refresh()});
-  sound.addEventListener('change',()=>{volume.disabled=!sound.checked;audio.setMuted(!sound.checked);if(sound.checked&&!paused)audio.unlock()});
-  volume.addEventListener('input',()=>{audio.setVolume(Number(volume.value)/100);if(!paused&&sound.checked)audio.tone(440,30)});
-  const suspend=():void=>{if(!valid())return;clearInputs();paused=true;audio.suspend();announce('Race paused when its window lost attention.');refresh()};
-  const visibility=()=>{if(document.hidden)suspend()};
-  const watchWindow=():void=>{
-    const target=element.closest<HTMLElement>('.window');
-    if(target!==observedWindow){
-      windowObserver?.disconnect();observedWindow=target;windowObserver=new MutationObserver(()=>{
-        if(observedWindow&&(observedWindow.hidden||!observedWindow.classList.contains('focused')||observedWindow.classList.contains('rolled')))suspend();
+  function finish(){
+    paused=true;clearInputs();audio.silence();
+    const c=stack(),art=row(),links=row(),b=book();
+    let title='Circuit complete';
+    if(race){
+      const r=race,solo=entry.mode==='ghost';
+      const old=achievements(b);
+      const result=r.commit(b);
+      const badges=achievements(b).filter((a,i)=>a[0]&&!old[i][0]);
+      title=solo?r.practiced?'Practice complete':result?.best?'Personal best!':'Time recorded':ordinal(r.place)+' place';
+      if(result?.cupPlace)title=ordinal(result.cupPlace)+' in the cup';
+      const caption=label((entry.mirror?'Mirror  /  ':'')+r.course.name+(solo?'':'   /   '+LEVELS[entry.level]));
+      c.append(caption);
+      const metrics=[['Time',formatTime(r.tick)],['Gates',r.gates+'/'+r.course.gates.length],['Slide',Math.round(r.totalSlide)+' m']];
+      if(result?.cupPlace)metrics.unshift(['Final stage',ordinal(r.place)]);
+      for(const [name,value] of metrics){
+        const cell=el('div','pr-stat');
+        cell.append(el('b','',value),label(name));art.append(cell);
+      }
+      c.append(art);
+      if(result?.best&&!solo)c.append(el('h3','','Personal best!'));
+      if(r.practiced)c.append(para('Rewind used. Your saved time and ghost are unchanged.'));
+      else if(!r.previous)c.append(help('Your ghost is waiting in Time attack.'));
+      else c.append(help(`${delta(r.tick-r.previous.ticks)} s against your previous best of ${formatTime(r.previous.ticks)}`));
+      if(result?.table){
+        c.append(label(`Championship   ${entry.stage+1} / ${STAGES.length}`),standings(result.table));
+        if(result.cupPlace)c.append(el('h3','',result.cupPlace<=3?medal[4-result.cupPlace]+' cup  ·  '+CARS[entry.car].name:'Championship complete'));
+      }else if(!solo)c.append(help('Finish order   ·   '+r.places.map(i=>DRIVERS[i]).join('   /   ')));
+      if(badges.length)c.append(el('div','pr-award','★  '+badges.map(a=>a[1]).join('   ·   ')));
+      if(b.events===3&&result)c.append(para('Mirror routes unlocked in Quick race and Time attack.'));
+      if(b.cup&&entry.mode==='tour'){
+        const next=nextRound(b.cup);
+        c.append(lead('Next  ·  '+nameOf(next),()=>begin(next)),help(STAGES[next.stage].hint));
+      }else{
+        c.append(lead(entry.mode==='tour'?'New championship':'Race again',()=>entry.mode==='tour'?freshCup(()=>finished?.()):begin(entry)));
+        if(entry.mode!=='tour'){
+          const next={...entry,stage:(entry.stage+1)%STAGES.length};
+          c.append(button('Next  ·  '+nameOf(next),()=>begin(next)));
+        }
+      }
+      const details=el('details','pr-sectors');
+      details.append(el('summary','','Sector times'));
+      r.splits.forEach((t,i)=>{
+        const part=t-(r.splits[i-1]||0),time=r.previous?.splits[i];
+        details.append(para(`S${i+1}    ${formatTime(part)}    /    ${formatTime(t)}  ${time?'('+delta(t-time)+' s)':''}`));
       });
-      if(target)windowObserver.observe(target,{attributes:true,attributeFilter:['class','hidden']});
+      c.append(details);
+    }else{
+      const top=session.bestLaps[session.trackId];
+      c.append(el('h3','',nameOf(entry)),para('Three laps complete. Best lap  '+formatTime((top?.ms||0)*.06)),
+        help('Medals   ·   '+(session.medals.join(' / ')||'Keep practising')),
+        lead('Race again',()=>begin(entry)),button('Choose circuit',()=>void chooseTrack()));
     }
-    if(target&&(target.hidden||!target.classList.contains('focused')||target.classList.contains('rolled')))suspend();
-  };
-  window.addEventListener('blur',suspend);document.addEventListener('visibilitychange',visibility);
-  let stageResize:ResizeObserver|null=null;
-  const createGame=()=>{
+    links.append(button('Save and open',()=>files(()=>finished?.())),button('Title screen',showHome));
+    c.append(links);
+    finished=()=>ui.show(title,c,showHome,'pr-result');
+    audio.play('pitlane');mark();remember();finished();
+  }
+  function keydown(e:KeyboardEvent){
+    if(!active||busy||!valid()||e.altKey||e.metaKey||e.target instanceof HTMLInputElement)return;
+    if(ui.visible)return;
+    if(e.ctrlKey&&e.code!=='KeyZ')return;
+    if(e.code==='Escape'||e.code==='KeyP'){
+      e.preventDefault();e.stopPropagation();if(!e.repeat)pause();return;
+    }
+    if(paused)return;
+    if(e.code==='KeyM'||e.code==='KeyC'||e.code==='KeyZ'){
+      if(e.repeat)return;
+      e.preventDefault();
+      if(e.code==='KeyM')audio.toggle();
+      if(e.code==='KeyC'){prefs.high=!prefs.high;persistOptions()}
+      if(e.code==='KeyZ'&&race?.entry.mode==='ghost')race.rewind();
+      return;
+    }
+    if(!commands[e.code])return;
+    e.preventDefault();e.stopPropagation();
+    if(!e.repeat){keys.add(e.code);syncInputs()}
+  }
+  function keyup(e:KeyboardEvent){
+    if(keys.delete(e.code)){e.preventDefault();syncInputs()}
+  }
+  function drive(ms:number){
+    if(race){
+      const r=race;
+      const before=r.place;
+      r.advance(ms,input);
+      for(const event of r.events){
+        audio.effect(event.cue,event.pan);
+        if(event.text){
+          note=event.text;
+          if(event.cue==='split'){
+            const i=r.splits.length-1;
+            if(r.previous)note+='  '+delta(r.splits[i]-r.previous.splits[i]);
+          }
+          until=r.tick+(event.cue==='split'?114:64);
+        }
+      }
+      r.events.length=0;
+      audio.motor(r.player.speed,r.throttle,r.braking,r.offroad,r);
+      if(r.tick%60<Math.max(1,ms*.06)||before!==r.place){
+        const turn=r.nextTurn;
+        const next=turn&&turn.start-r.player.d<140?(turn.bend*r.mirror<0?'Left':'Right'):'';
+        setText(readout,`${entry.mode==='ghost'?'Time attack':ordinal(r.place)}   ${Math.round(r.player.speed*3.6)} km/h   ${next}`);
+      }
+      if(r.done)finish();
+    }else{
+      const before=session.nextCheckpoint,lap=session.lap;
+      session.advance(ms);
+      audio.motor(session.speed*3.9,input.gas,input.brake,session.offroad);
+      if(before!==session.nextCheckpoint){
+        audio.effect('gate');mark();
+        if(lap!==session.lap)remember();
+      }
+      if(session.finished){audio.effect('finish');finish()}
+    }
+    redraw=true;
+  }
+  function loop(t:number){
     if(disposed||signal.aborted)return;
-    if(!element.isConnected){frame=requestAnimationFrame(createGame);return}
-    game=new Phaser.Game({type:Phaser.CANVAS,audio:{noAudio:true},parent:stage,width:VIEW_WIDTH,height:VIEW_HEIGHT,backgroundColor:'#203126',scale:{mode:Phaser.Scale.FIT,autoCenter:Phaser.Scale.CENTER_BOTH},scene:{create(){graphics=this.add.graphics();this.scale.getParentBounds();this.scale.refresh()},update(_time,delta){if(disposed)return;watchWindow();if(!paused&&!session.finished){session.advance(delta);if(session.finished){paused=true;clearInputs();audio.suspend();announce('Race finished. Save your best laps or start a new race.')}mark();refresh()}draw()}}});
-    stageResize=new ResizeObserver(()=>{if(game?.isBooted){game.scale.getParentBounds();game.scale.refresh()}});
-    stageResize.observe(stage);
-    watchWindow();
+    frame=requestAnimationFrame(loop);
+    if(!valid()){
+      if(element.isConnected&&!gameFiles.valid()){clearInputs();paused=true;audio.suspend()}
+      last=t;return;
+    }
+    if(garage&&ui.visible&&t-garageFrame>=(audio.options.reduced?100:32)){
+      garage(t);garageFrame=t;
+    }
+    const elapsed=Math.max(0,t-(last||t));
+    last=t;
+    if(active&&!paused&&!busy&&!document.hidden)drive(elapsed);
+    if(active&&redraw)draw();
+  }
+  const onSuspend=()=>{if(valid()&&active&&!paused&&!busy)pause()};
+  const cleanup=bindWindow(element,signal,audio,onSuspend);
+  const resize=new ResizeObserver(()=>{redraw=true});
+  resize.observe(stage);
+  element.addEventListener('keydown',keydown);element.addEventListener('keyup',keyup);
+  showHome();
+  function start(){
+    if(disposed||signal.aborted)return;
+    if(!element.isConnected){frame=requestAnimationFrame(start);return}
     if(gameFiles.launch){
       const launch=gameFiles.launch;
-      void open(launch);
-    }else status.textContent='Press Resume, then hold ↑ or Gas to race.';
-  };
-  frame=requestAnimationFrame(createGame);
-  refresh();
-  return{element,dispose(){if(disposed)return;disposed=true;cancelAnimationFrame(frame);stageResize?.disconnect();clearWatch();windowObserver?.disconnect();windowObserver=null;observedWindow=null;stage.removeEventListener('keydown',keyboard);stage.removeEventListener('keyup',keyup);stage.removeEventListener('blur',stageBlur);clearInputs();window.removeEventListener('blur',suspend);document.removeEventListener('visibilitychange',visibility);audio.dispose();game?.destroy(true);game=null;graphics=null;}};
+      files(ui.hide);void open(launch);
+    }
+    frame=requestAnimationFrame(loop);
+  }
+  frame=requestAnimationFrame(start);
+  function dispose(){
+    if(disposed)return;
+    disposed=true;
+    cancelAnimationFrame(frame);clearTimeout(noticeTimer);resize.disconnect();clearWatch();clearInputs();
+    signal.removeEventListener('abort',dispose);
+    element.removeEventListener('keydown',keydown);element.removeEventListener('keyup',keyup);
+    cleanup();
+  }
+  signal.addEventListener('abort',dispose,{once:true});
+  return {element,dispose};
+
 }

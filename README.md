@@ -1,56 +1,40 @@
-# Pocket Rally — desktop integration
+# Pocket Rally
 
-Pocket Rally is a three-track, three-lap time-trial game built on the standalone
-rally rules model. It uses Phaser 4.2.1 for the responsive track view and keeps
-vehicle, checkpoint, lap, penalty, ghost and medal state in the deterministic
-model.
+Pick one of three original cars and drive six stages in a championship, a quick race against five rivals or a solo time attack. Complete three stages to unlock their mirror routes. A race win or twelve gates unlocks Polar paint. A championship podium unlocks Midnight. The three original overhead circuits and best-lap ghosts are available in **Classic circuits**.
 
-The app exports synchronous `mount(host)` and owns its Phaser instance,
-listeners, audio context, resize observer and file subscription. It pauses on
-focus loss and disposes idempotently. Desktop supports arrows/WASD plus Space
-for gas and Shift for brake; phone-sized controls provide independent hold
-buttons.
+## Driving
 
-Choose **Resume**, then hold **Gas** to drive toward the next checkpoint.
-Guest saves stay in this tab. Download the file from Files to keep a copy.
-Signed-in players use My files through `host.storage.mirrorFileContext()`. The
-versioned checkpoint contains persistent best-lap ghosts and medals, while an
-active race is clearly restored at the start line and paused for explicit
-resume. Files-route launches load directly without opening a second picker.
-Save captures a paused snapshot and destination; changes made while storage is
-pending remain unsaved, and closing during a save is guarded. Open rejects a
-stale result if the race changes while its confirmation or file read is
-pending. The desktop-window focus observer pauses on focus loss, workspace
-switching, minimizing, or rolling up; browser blur and visibility changes also
-pause the race.
+| Action | Stage | Classic circuit |
+| --- | --- | --- |
+| Steer | Arrows or A / D | Arrows or A / D |
+| Gas | Automatic by default, ↑ or W for manual | ↑, W or Space |
+| Brake | ↓ or S | ↓, S or Shift |
+| Handbrake | Space | — |
+| Turbo | Shift or X | — |
+| Pause | Esc or P | Esc or P |
+| Rewind | Z in solo time attack | — |
 
-## Browser compatibility
+Slide into tight corners, pass rivals and thread gold gates for turbo. Red bends need a speed check. Each stage has three timed sectors. Rewinding marks a time attack as practice and protects the previous ghost. **C** changes camera on stages. **M** toggles sound. Touch buttons support simultaneous holds.
 
-The December 15 WebOS guest preview passed on Linux Chromium using an NVIDIA
-RTX PRO 6000 and using SwiftShader software rendering. Both tests included
-keyboard and pointer input, a half-width window, maximizing, a guest save
-and reopening by double-clicking the file in Files.
+The cup awards 10, 7, 5, 3, 2 and 1 points. Ties go to wins, then podiums, then the last result. A cup keeps the same car and class through all six starts. The driver log shows badges, trophies and records.
 
-The driving test crossed a checkpoint, braked and reset to the track.
-Reopening restored Circuit 2 and Quick steering at the starting line.
-These tests used the matching Desktop and WebOS flight-and-rally review
-branches. Signed-in sync, other adapters and physical phones still need
-separate testing on this version.
+## Saves
 
-## Tests
+The workspace driver log keeps stage times and ghosts, classic best laps, paint unlocks, badges and the next cup grid. Guest progress lasts in this tab. Signed-in progress stays in the current browser. Use **Save and open** to write a separate WebOS checkpoint in guest Files or My files. Download guest files before closing the tab. Opening a file resets the selected event to its starting grid, paused. The original classic files are supported.
 
-From this repository, run `npm ci --ignore-scripts`, `npm run typecheck` and
-`npm test`. The driving test steers, accelerates and brakes through three laps
-on each circuit with both handling presets. It checks every checkpoint, stays
-on the road and reloads medals and best laps from the saved file.
+## Development
 
-## Remaining gates
+Use Node 24 and run these commands from this directory.
 
-No authored `rally-dash.riv` is supplied. The speed, lap and medal panel is rendered with
-standard controls and does not close the Rive acceptance
-gate. Physical-phone driving, full browser medal runs and performance/thermal evidence
-remain unrun.
+```sh
+npm ci
+npm run typecheck
+npm test
+npm run build
+```
 
-## Design requirements
+`dist/` contains the desktop ESM entry, stylesheet and local assets. The game exports synchronous `mount(host)`. Use `node build.mjs --demo` and serve `dist/` over HTTP for a local demo without WebOS Files.
 
-The original [design brief, controls, save rules, artwork and acceptance plans](design/README.md) are retained as reference. They describe targets; the implementation and qualification status above takes precedence.
+The simulation runs at 60 Hz. Canvas projects the authored road profiles, scenery and low-poly vehicles from the same track coordinates used by steering and collision detection. Dynamic Web Audio voices follow the engine, gear, nearest opponent, surface and tyres. Focus loss suspends play. The tests cover all cars on standard and mirror stages, cup rankings, practice rules, old files and malformed checkpoints.
+
+See the [art and music credits](ASSETS.md) and [original design notes](design/README.md).

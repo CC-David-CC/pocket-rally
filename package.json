@@ -5,13 +5,11 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --experimental-strip-types --test tests/*.test.ts"
-  },
-  "dependencies": {
-    "phaser": "4.2.1"
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "build": "node build.mjs"
   },
   "devDependencies": {
-    "typescript": "7.0.2",
-    "vitest": "5.0.5"
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
   }
 }
